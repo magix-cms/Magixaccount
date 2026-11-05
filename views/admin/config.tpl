@@ -16,6 +16,27 @@
         <input type="hidden" name="hashtoken" value="{$hashtoken}">
 
         <div class="row g-4">
+            {* --- CONFIGURATION GÉNÉRALE --- *}
+            <div class="col-lg-12">
+                <div class="card shadow-sm border-0 mb-4">
+                    <div class="card-header bg-white py-3 d-flex align-items-center justify-content-between">
+                        <h6 class="m-0 fw-bold text-dark"><i class="bi bi-shield-check me-2"></i> Sécurité des inscriptions</h6>
+                    </div>
+                    <div class="card-body p-4">
+                        <div class="d-flex align-items-center">
+                            <div class="form-check form-switch fs-5 m-0 me-3">
+                                <input class="form-check-input" type="checkbox" name="manual_validation" id="manual_validation" value="1" {if isset($config.manual_validation) && $config.manual_validation == 1}checked{/if}>
+                            </div>
+                            <div>
+                                <label class="form-label fw-bold mb-0" for="manual_validation">Activer la validation manuelle des comptes</label>
+                                <div class="small text-muted">
+                                    Si activé, les nouveaux inscrits ne pourront pas se connecter tant qu'un administrateur n'aura pas passé leur compte en statut "Actif" depuis l'interface de gestion.
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
             {* --- CONFIGURATION GOOGLE --- *}
             <div class="col-lg-6">
                 <div class="card shadow-sm border-0 h-100">

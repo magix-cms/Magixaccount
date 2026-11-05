@@ -164,7 +164,6 @@ class FrontendController extends BaseController
         if (ob_get_length()) ob_clean();
 
         // 1. LE BOUCLIER HONEYPOT (Anti-bot basique)
-        // Si le champ invisible est rempli, c'est un bot ! On simule un succès pour le tromper.
         if (!empty($_POST['website_url'])) {
             $this->jsonResponse(true, 'Inscription réussie. Vous pouvez vous connecter.', ['type' => 'success']);
         }
@@ -183,7 +182,6 @@ class FrontendController extends BaseController
         $isHuman = true;
         if (class_exists('\Plugins\GoogleRecaptcha\src\FrontendController')) {
             $recaptcha = new \Plugins\GoogleRecaptcha\src\FrontendController();
-            // On spécifie l'action 'register' pour les statistiques Google
             $isHuman = $recaptcha->verify('register');
         }
 
@@ -196,15 +194,26 @@ class FrontendController extends BaseController
             $this->jsonResponse(false, 'Cet e-mail est déjà utilisé.');
         }
 
+        // 4. LECTURE DE LA CONFIGURATION POUR LE STATUT ACTIF
+        $config = $this->db->getSocialConfig(); // Cette méthode retourne tout (mc_magixaccount_config), pas que le social !
+        $isManualValidation = (isset($config['manual_validation']) && (int)$config['manual_validation'] === 1);
+
         $data = [
             'email'         => $form['email'],
             'password_hash' => password_hash($form['password'], PASSWORD_DEFAULT),
             'firstname'     => $form['firstname'],
-            'lastname'      => $form['lastname'] ?? ''
+            'lastname'      => $form['lastname'] ?? '',
+            // Si la validation manuelle est activée, on crée inactif (0). Sinon actif (1).
+            'is_active'     => $isManualValidation ? 0 : 1
         ];
 
         if ($this->db->createAccount($data)) {
-            $this->jsonResponse(true, 'Inscription réussie. Vous pouvez vous connecter.', ['type' => 'success']);
+            // On adapte le message de retour en fonction du type de validation
+            if ($isManualValidation) {
+                $this->jsonResponse(true, 'Inscription enregistrée. Votre compte est en attente de validation par un administrateur.', ['type' => 'success']);
+            } else {
+                $this->jsonResponse(true, 'Inscription réussie. Vous pouvez vous connecter.', ['type' => 'success']);
+            }
         } else {
             $this->jsonResponse(false, 'Erreur technique lors de l\'inscription.');
         }
@@ -321,7 +330,9 @@ class FrontendController extends BaseController
             $this->db->saveResetToken((int)$user['id_account'], $token, $expiresAt);
 
             // 3. Préparation et envoi de l'e-mail
-            $resetLink = $this->view->getTemplateVars('base_url') . $this->currentLang['iso_lang'] . '/magixaccount/reset?token=' . $token;
+            // CORRECTION DE SÉCURITÉ : On utilise le domaine sécurisé en base pour prévenir l'ATO
+            $secureBaseUrl = $this->db->getSecureBaseUrl();
+            $resetLink = $secureBaseUrl . $this->currentLang['iso_lang'] . '/magixaccount/reset?token=' . $token;
 
             $isSmtp = isset($this->siteSettings['smtp_enabled']['value']) && $this->siteSettings['smtp_enabled']['value'] == '1';
             $mailer = new MailTool($isSmtp ? 'smtp' : 'mail', [
@@ -477,7 +488,7 @@ class FrontendController extends BaseController
      */
     private function social_callback(): void
     {
-        $provider = $_GET['provider'] ?? '';
+        $provider = (string)($_GET['provider'] ?? '');
 
         if (empty($provider)) {
             $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login');
@@ -490,19 +501,35 @@ class FrontendController extends BaseController
             $hybridauth = new \Hybridauth\Hybridauth($config);
 
             // On récupère la connexion établie
+            // On récupère la connexion établie
             $adapter = $hybridauth->authenticate($provider);
             $userProfile = $adapter->getUserProfile();
 
             // Déconnexion d'Hybridauth (on gère la session nous-mêmes avec Magix)
             $adapter->disconnect();
 
-            $providerUid = $userProfile->identifier;
-            $email = $userProfile->email ?? '';
-            $firstName = $userProfile->firstName ?? '';
-            $lastName = $userProfile->lastName ?? '';
+            // Force le type en string
+            $providerUid = (string)($userProfile->identifier ?? '');
+            $email = (string)($userProfile->email ?? '');
+            $firstName = (string)($userProfile->firstName ?? '');
+            $lastName = (string)($userProfile->lastName ?? '');
+
+            // CORRECTION DE SÉCURITÉ (A2) : Vérification stricte de l'e-mail
+            $emailVerified = $userProfile->emailVerified ?? false;
 
             if (empty($email)) {
                 throw new \Exception("L'e-mail est requis mais non fourni par le réseau social.");
+            }
+
+            // On vérifie que le fournisseur garantit la propriété de l'e-mail
+            if ($emailVerified !== true && $emailVerified !== 'true' && $emailVerified !== 1) {
+                // Certains fournisseurs renvoient parfois des strings ou des entiers
+                $this->logger->log("Tentative de connexion sociale bloquée : L'adresse e-mail ({$email}) n'est pas vérifiée chez le fournisseur ({$provider}).", "security");
+                $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=email_not_verified');
+            }
+
+            if (empty($providerUid)) {
+                throw new \Exception("L'identifiant unique du réseau social est introuvable.");
             }
 
             // 1. L'utilisateur a-t-il déjà connecté ce réseau social ?
@@ -517,12 +544,18 @@ class FrontendController extends BaseController
                     $this->db->linkSocialAccount((int)$user['id_account'], $provider, $providerUid);
                 } else {
                     // 3. Nouveau visiteur absolu -> Création d'un compte à la volée !
+
+                    // LECTURE DE LA CONFIGURATION POUR LE STATUT ACTIF
+                    $dbConfig = $this->db->getSocialConfig();
+                    $isManualValidation = (isset($dbConfig['manual_validation']) && (int)$dbConfig['manual_validation'] === 1);
+
                     // Mot de passe vide puisqu'il se connectera toujours via le réseau social
                     $newAccountData = [
                         'email'         => $email,
                         'password_hash' => null,
                         'firstname'     => $firstName,
-                        'lastname'      => $lastName
+                        'lastname'      => $lastName,
+                        'is_active'     => $isManualValidation ? 0 : 1
                     ];
 
                     if ($this->db->createAccount($newAccountData)) {
@@ -537,7 +570,9 @@ class FrontendController extends BaseController
 
             // 4. On connecte le client via le système Magix
             if ((int)$user['is_active'] === 0) {
-                $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=account_disabled');
+                // Blocage si le compte n'est pas actif, avec distinction du motif
+                $errorType = (isset($isManualValidation) && $isManualValidation) ? 'account_pending' : 'account_disabled';
+                $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=' . $errorType);
             }
 
             $this->sessionManager->regenerate();

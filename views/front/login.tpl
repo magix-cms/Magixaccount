@@ -25,6 +25,52 @@
                 <div class="bg-body p-4 p-md-5 rounded shadow-sm border">
                     <form id="login-form" class="validate_form" method="post" action="{$base_url}{$current_lang.iso_lang}/magixaccount/login">
 
+                        {* --- INTERCEPTION DES ERREURS DE REDIRECTION (GET) --- *}
+                        {if isset($smarty.get.error)}
+                            {if $smarty.get.error == 'account_pending'}
+                                <div class="alert alert-info d-flex align-items-center mb-4 border-0 shadow-sm" role="alert">
+                                    <i class="bi bi-hourglass-split fs-3 text-info me-3"></i>
+                                    <div>
+                                        <strong>Validation en attente</strong><br>
+                                        <span class="small">Votre compte a bien été créé, mais il nécessite une validation par l'administrateur avant de pouvoir vous connecter.</span>
+                                    </div>
+                                </div>
+                            {elseif $smarty.get.error == 'account_disabled'}
+                                <div class="alert alert-danger d-flex align-items-center mb-4 border-0 shadow-sm" role="alert">
+                                    <i class="bi bi-exclamation-triangle-fill fs-3 text-danger me-3"></i>
+                                    <div>
+                                        <strong>Accès refusé</strong><br>
+                                        <span class="small">Votre compte est actuellement désactivé ou suspendu.</span>
+                                    </div>
+                                </div>
+                            {elseif $smarty.get.error == 'token_invalid'}
+                                <div class="alert alert-warning d-flex align-items-center mb-4 border-0 shadow-sm" role="alert">
+                                    <i class="bi bi-clock-history fs-3 text-warning me-3"></i>
+                                    <div>
+                                        <strong>Lien expiré</strong><br>
+                                        <span class="small">Le lien de réinitialisation est invalide ou a expiré.</span>
+                                    </div>
+                                </div>
+                            {elseif $smarty.get.error == 'social_failed' || $smarty.get.error == 'social_init'}
+                                <div class="alert alert-danger d-flex align-items-center mb-4 border-0 shadow-sm" role="alert">
+                                    <i class="bi bi-x-circle-fill fs-3 text-danger me-3"></i>
+                                    <div>
+                                        <strong>Erreur de connexion sociale</strong><br>
+                                        <span class="small">Une erreur est survenue lors de la tentative de connexion avec le réseau social. Veuillez réessayer.</span>
+                                    </div>
+                                </div>
+                            {elseif $smarty.get.error == 'email_not_verified'}
+                                <div class="alert alert-danger d-flex align-items-center mb-4 border-0 shadow-sm" role="alert">
+                                    <i class="bi bi-shield-lock-fill fs-3 text-danger me-3"></i>
+                                    <div>
+                                        <strong>Sécurité du compte</strong><br>
+                                        <span class="small">Nous ne pouvons pas vous connecter car votre adresse e-mail n'a pas été vérifiée par votre fournisseur (Google/LinkedIn).</span>
+                                    </div>
+                                </div>
+                            {/if}
+                        {/if}
+                        {* --- FIN INTERCEPTION ERREURS --- *}
+
                         <div class="form-group mb-3">
                             <label for="email" class="form-label fw-bold">Adresse e-mail <span class="text-danger">*</span></label>
                             <input id="email" type="email" name="account[email]" placeholder="votre@email.com" class="form-control" required/>

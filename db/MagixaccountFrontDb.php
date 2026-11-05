@@ -122,6 +122,9 @@ class MagixaccountFrontDb extends BaseDb
     /**
      * Crée un nouveau compte client
      */
+    /**
+     * Crée un nouveau compte client
+     */
     public function createAccount(array $data): bool
     {
         $qb = new QueryBuilder();
@@ -130,8 +133,8 @@ class MagixaccountFrontDb extends BaseDb
             'password_hash' => $data['password_hash'],
             'firstname'     => $data['firstname'],
             'lastname'      => $data['lastname'],
-            'is_active'     => 1
-            // CORRECTION: Supprimé car `created_at` est géré nativement par MySQL avec DEFAULT CURRENT_TIMESTAMP
+            // CORRECTION ICI : On utilise la valeur transmise par le contrôleur (ou 1 par défaut pour ne rien casser)
+            'is_active'     => $data['is_active'] ?? 1
         ]);
 
         return $this->executeInsert($qb);
@@ -246,5 +249,34 @@ class MagixaccountFrontDb extends BaseDb
             'provider_uid' => $providerUid
         ]);
         return $this->executeInsert($qb);
+    }
+    /**
+     * Récupère le domaine principal sécurisé depuis la base de données.
+     * Prévient les failles de Host Header Injection (ATO).
+     */
+    public function getSecureBaseUrl(): string
+    {
+        $qb = new QueryBuilder();
+        // On cherche le domaine défini par défaut ou canonique
+        $qb->select('url_domain')
+            ->from('mc_domain')
+            ->where('default_domain = 1 OR canonical_domain = 1')
+            ->orderBy('default_domain', 'DESC')
+            ->limit(1);
+
+        $result = $this->executeRow($qb);
+
+        if ($result && !empty($result['url_domain'])) {
+            // S'assurer que le domaine possède un protocole (https:// par défaut pour la sécurité)
+            $domain = $result['url_domain'];
+            if (!str_starts_with($domain, 'http')) {
+                // S'il n'y a pas de http(s), on force https://
+                $domain = 'https://' . ltrim($domain, '/');
+            }
+            return rtrim($domain, '/') . '/';
+        }
+
+        // Fallback de sécurité strict s'il y a un problème inattendu avec la BDD
+        return 'https://' . ($_SERVER['SERVER_NAME'] ?? 'localhost') . '/';
     }
 }

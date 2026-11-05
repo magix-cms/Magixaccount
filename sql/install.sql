@@ -35,7 +35,6 @@ CREATE TABLE `mc_account_social` (
     UNIQUE KEY `idx_provider_uid` (`provider`, `provider_uid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- NOUVELLE TABLE POUR LA CONFIGURATION DU PLUGIN
 CREATE TABLE IF NOT EXISTS `mc_magixaccount_config` (
     `id_config` SMALLINT(3) UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     `google_enabled` TINYINT(1) NOT NULL DEFAULT 0,
@@ -43,8 +42,9 @@ CREATE TABLE IF NOT EXISTS `mc_magixaccount_config` (
     `google_client_secret` VARCHAR(255) DEFAULT NULL,
     `linkedin_enabled` TINYINT(1) NOT NULL DEFAULT 0,
     `linkedin_client_id` VARCHAR(255) DEFAULT NULL,
-    `linkedin_client_secret` VARCHAR(255) DEFAULT NULL
+    `linkedin_client_secret` VARCHAR(255) DEFAULT NULL,
+    `manual_validation` TINYINT(1) NOT NULL DEFAULT 0 -- NOUVELLE COLONNE AJOUTÉE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Insérer une ligne de configuration par défaut
-INSERT INTO `mc_magixaccount_config` (`google_enabled`, `linkedin_enabled`) VALUES (0, 0);
+-- Insérer une ligne de configuration par défaut (mise à jour)
+INSERT INTO `mc_magixaccount_config` (`google_enabled`, `linkedin_enabled`, `manual_validation`) VALUES (0, 0, 0);

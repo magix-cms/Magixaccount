@@ -243,14 +243,13 @@ class BackendController extends BaseController
         $data = [
             'google_enabled'         => isset($_POST['google_enabled']) ? 1 : 0,
             'google_client_id'       => FormTool::simpleClean($_POST['google_client_id'] ?? ''),
-            'google_client_secret'   => FormTool::simpleClean($_POST['google_client_secret'] ?? ''), // Modifié : pas de simpleClean sur un mot de passe car ça peut altérer des caractères spéciaux valides
             'linkedin_enabled'       => isset($_POST['linkedin_enabled']) ? 1 : 0,
             'linkedin_client_id'     => FormTool::simpleClean($_POST['linkedin_client_id'] ?? ''),
-            'linkedin_client_secret' => FormTool::simpleClean($_POST['linkedin_client_secret'] ?? '') // Idem
+            // NOUVELLE LIGNE POUR LA VALIDATION MANUELLE :
+            'manual_validation'      => isset($_POST['manual_validation']) ? 1 : 0
         ];
 
         // Remplacement de FormTool::simpleClean pour les "Secret" par trim().
-        // Les Client Secrets contiennent souvent des tirets, underscores ou caractères spéciaux que simpleClean pourrait filtrer.
         $data['google_client_secret'] = trim($_POST['google_client_secret'] ?? '');
         $data['linkedin_client_secret'] = trim($_POST['linkedin_client_secret'] ?? '');
 
