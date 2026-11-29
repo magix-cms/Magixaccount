@@ -131,6 +131,26 @@ class FrontendController extends BaseController
     {
         if (ob_get_length()) ob_clean();
 
+        // 1. RATE LIMITING (Anti Brute-Force)
+        $maxAttempts = 5; // Nombre maximal d'essais
+        $lockoutTime = 300; // Temps de blocage en secondes (5 minutes)
+
+        $attempts = (int)$this->sessionManager->get('login_attempts');
+        $lockoutEnd = (int)$this->sessionManager->get('login_lockout');
+
+        if ($lockoutEnd > 0) {
+            $remainingTime = $lockoutEnd - time();
+            if ($remainingTime > 0) {
+                $minutes = ceil($remainingTime / 60);
+                $this->jsonResponse(false, "Trop de tentatives échouées. Veuillez patienter {$minutes} minute(s) avant de réessayer.");
+            } else {
+                // Le temps de blocage est écoulé, on réinitialise (utilisation de set(null) au lieu de remove())
+                $this->sessionManager->set('login_attempts', null);
+                $this->sessionManager->set('login_lockout', null);
+                $attempts = 0;
+            }
+        }
+
         $form = FormTool::arrayClean($_POST['account'] ?? [], 'content');
 
         if (empty($form['email']) || empty($form['password'])) {
@@ -140,6 +160,11 @@ class FrontendController extends BaseController
         $user = $this->db->getUserByEmail((string)$form['email']);
 
         if ($user && password_verify((string)$form['password'], $user['password_hash'])) {
+
+            // Connexion réussie : on réinitialise les compteurs d'erreurs (utilisation de set(null))
+            $this->sessionManager->set('login_attempts', null);
+            $this->sessionManager->set('login_lockout', null);
+
             if ((int)$user['is_active'] !== 1) {
                 $this->jsonResponse(false, 'Ce compte a été désactivé.');
             }
@@ -148,14 +173,23 @@ class FrontendController extends BaseController
             $this->sessionManager->set('id_account', (int)$user['id_account']);
             $this->sessionManager->set('email', $user['email']);
 
-            // Remplace ceci :
             $redirectUrl = '/' . $this->currentLang['iso_lang'] . '/magixaccount/profile';
             $this->jsonResponse(true, 'Connexion réussie', [
                 'redirect' => $redirectUrl,
-                'url'      => $redirectUrl // MagixFrontForms détectera cette clé pour rediriger
+                'url'      => $redirectUrl
             ]);
         } else {
-            $this->jsonResponse(false, 'Identifiants incorrects.');
+            // Échec de la connexion : on incrémente le compteur
+            $attempts++;
+            $this->sessionManager->set('login_attempts', $attempts);
+
+            if ($attempts >= $maxAttempts) {
+                $this->sessionManager->set('login_lockout', time() + $lockoutTime);
+                $this->jsonResponse(false, "Trop de tentatives. Votre accès est bloqué pour 5 minutes.");
+            }
+
+            $remaining = $maxAttempts - $attempts;
+            $this->jsonResponse(false, "Identifiants incorrects. Il vous reste {$remaining} tentative(s).");
         }
     }
 
