@@ -26,7 +26,7 @@
                     Ce lien est valable pendant <strong>1 heure</strong>. Si le bouton ne fonctionne pas, copiez et collez l'adresse suivante dans votre navigateur :
                 </p>
                 <p style="font-size: 13px; word-break: break-all; background: #f8f9fa; padding: 12px; border-left: 4px solid #dddddd;">
-                    <a href="{$reset_link|escape}" style="color: {$main_color\vert{}default:'#0d6efd'};">{$reset_link|escape}</a>
+                    <a href="{$reset_link|escape}" style="color: {$main_color|default:'#0d6efd'};">{$reset_link|escape}</a>
                 </p>
 
                 <hr style="border: none; border-top: 1px solid #EEEEEE; margin: 20px 0;">
