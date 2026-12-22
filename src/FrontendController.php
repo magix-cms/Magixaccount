@@ -9,6 +9,7 @@ declare(strict_types=1);
 namespace Plugins\Magixaccount\src;
 
 use App\Frontend\Controller\BaseController;
+use App\Component\Db\GlobalDataDb;
 use Plugins\Magixaccount\db\MagixaccountFrontDb;
 use Magepattern\Component\Tool\FormTool;
 use Magepattern\Component\Tool\SmartyTool;
@@ -16,16 +17,19 @@ use Magepattern\Component\Tool\StringTool;
 use Magepattern\Component\Tool\MailTool;
 use Magepattern\Component\HTTP\Request;
 use Magepattern\Component\HTTP\Session;
+use Magepattern\Component\Security\CryptTool;
 
 class FrontendController extends BaseController
 {
+    private const MIN_PASSWORD_LENGTH = 8;
+    private const ALLOWED_SOCIAL_PROVIDERS = ['Google', 'LinkedIn'];
+
     private Session $sessionManager;
     private MagixaccountFrontDb $db;
 
     public function __construct()
     {
         parent::__construct();
-        // Utilisation de la librairie Session de Magepattern[cite: 21]
         $this->sessionManager = new Session(true, 'magix_sess_id');
         $this->sessionManager->start();
         $this->db = new MagixaccountFrontDb();
@@ -50,22 +54,19 @@ class FrontendController extends BaseController
             $this->processUpdateProfile();
             return;
         }
-        // NOUVEAU : Traitement de l'oubli de mot de passe
         if ($action === 'forgot' && Request::isMethod('POST')) {
             $this->processForgot();
             return;
         }
-        // NOUVEAU : Traitement du nouveau mot de passe
         if ($action === 'reset' && Request::isMethod('POST')) {
             $this->processReset();
             return;
         }
 
         // --- AFFICHAGE DES VUES (GET) ---
-        // NOUVEAU : Ajout de 'forgot' et 'reset' à la liste blanche
         $allowedActions = ['login', 'register', 'profile', 'logout', 'forgot', 'reset', 'social_login', 'social_callback'];
 
-        if (in_array($action, $allowedActions) && method_exists($this, $action)) {
+        if (in_array($action, $allowedActions, true) && method_exists($this, $action)) {
             $this->$action();
         } else {
             $this->index();
@@ -79,51 +80,91 @@ class FrontendController extends BaseController
             exit;
         }
 
-        echo '<script type="text/javascript">window.location.href="' . $url . '";</script>';
-        echo '<noscript><meta http-equiv="refresh" content="0;url=' . $url . '" /></noscript>';
+        $safeHtmlUrl = htmlspecialchars($url, ENT_QUOTES, 'UTF-8');
+        $safeJsUrl   = json_encode($url, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+
+        echo '<script type="text/javascript">window.location.href=' . $safeJsUrl . ';</script>';
+        echo '<noscript><meta http-equiv="refresh" content="0;url=' . $safeHtmlUrl . '" /></noscript>';
         exit;
+    }
+
+    /**
+     * Valide qu'une URL de retour est strictement relative au site courant (anti Open-Redirect)
+     */
+    private function sanitizeReturnUrl(?string $rawUrl): string
+    {
+        $url = trim((string)$rawUrl);
+        if ($url === '' || !str_starts_with($url, '/') || str_starts_with($url, '//')) {
+            return '';
+        }
+        if (preg_match('/[\r\n\\\\]/', $url)) {
+            return '';
+        }
+        if (preg_match('#/magixaccount/(login|logout)(\?|$)#i', $url)) {
+            return '';
+        }
+
+        return $url;
     }
 
     private function index(): void
     {
-        $this->login(); // Mise à jour de l'appel
+        $this->login();
     }
-
 
     private function login(): void
     {
-        if ($this->sessionManager->get('id_account')) {
-            $this->redirect('/'.$this->currentLang['iso_lang'].'/magixaccount/profile');
+        $safeRedirect = $this->sanitizeReturnUrl($_GET['redirect'] ?? '');
+        if ($safeRedirect !== '') {
+            $this->sessionManager->set('login_redirect', $safeRedirect);
+        } else {
+            $safeRedirect = $this->sanitizeReturnUrl((string)$this->sessionManager->get('login_redirect'));
         }
 
-        // NOUVEAU : On injecte la configuration pour afficher (ou non) les boutons
-        $this->view->assign('social_config', $this->db->getSocialConfig());
+        if ($this->sessionManager->get('id_account')) {
+            $target = $safeRedirect !== ''
+                ? $safeRedirect
+                : '/' . $this->currentLang['iso_lang'] . '/magixaccount/profile';
+            $this->sessionManager->set('login_redirect', null);
+            $this->redirect($target);
+        }
+
+        $this->view->caching = 0;
+        $this->view->assign([
+            'social_config'  => $this->db->getSocialConfig(),
+            'login_expired'  => (($_GET['expired'] ?? '') === '1'),
+            'login_error'    => FormTool::simpleClean((string)($_GET['error'] ?? '')),
+            'login_redirect' => $safeRedirect
+        ]);
 
         $this->view->display('login.tpl');
     }
 
-
     private function register(): void
     {
+        if ($this->sessionManager->get('id_account')) {
+            $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/profile');
+        }
+
+        $this->view->caching = 0;
         $this->view->display('register.tpl');
     }
 
     private function profile(): void
     {
         $idAccount = (int)$this->sessionManager->get('id_account');
-        if (!$idAccount) {
-            // CORRECTION : Ajout de la langue dans l'URL de redirection
+        if ($idAccount <= 0) {
             $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login');
         }
 
         $userData = $this->db->getUserById($idAccount);
-        $myOrders = $this->db->getLinkedData('mc_shop_order', 'id_account', $idAccount);
+        if (empty($userData) || (int)($userData['is_active'] ?? 0) !== 1) {
+            $this->sessionManager->destroy();
+            $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login');
+        }
 
-        $this->view->assign([
-            'user'   => $userData,
-            'orders' => $myOrders
-        ]);
-
+        $this->view->caching = 0;
+        $this->view->assign('user', $userData);
         $this->view->display('profile.tpl');
     }
 
@@ -132,10 +173,10 @@ class FrontendController extends BaseController
         if (ob_get_length()) ob_clean();
 
         // 1. RATE LIMITING (Anti Brute-Force)
-        $maxAttempts = 5; // Nombre maximal d'essais
-        $lockoutTime = 300; // Temps de blocage en secondes (5 minutes)
+        $maxAttempts = 5;
+        $lockoutTime = 300; // 5 minutes
 
-        $attempts = (int)$this->sessionManager->get('login_attempts');
+        $attempts   = (int)$this->sessionManager->get('login_attempts');
         $lockoutEnd = (int)$this->sessionManager->get('login_lockout');
 
         if ($lockoutEnd > 0) {
@@ -144,48 +185,66 @@ class FrontendController extends BaseController
                 $minutes = ceil($remainingTime / 60);
                 $this->jsonResponse(false, "Trop de tentatives échouées. Veuillez patienter {$minutes} minute(s) avant de réessayer.");
             } else {
-                // Le temps de blocage est écoulé, on réinitialise (utilisation de set(null) au lieu de remove())
                 $this->sessionManager->set('login_attempts', null);
                 $this->sessionManager->set('login_lockout', null);
                 $attempts = 0;
             }
         }
 
-        $form = FormTool::arrayClean($_POST['account'] ?? [], 'content');
+        $rawAccount = is_array($_POST['account'] ?? null) ? $_POST['account'] : [];
+        $email      = strtolower(trim((string)FormTool::simpleClean((string)($rawAccount['email'] ?? ''))));
+        $password   = (string)($rawAccount['password'] ?? '');
 
-        if (empty($form['email']) || empty($form['password'])) {
+        if ($email === '' || $password === '') {
             $this->jsonResponse(false, 'Veuillez remplir tous les champs.');
         }
 
-        $user = $this->db->getUserByEmail((string)$form['email']);
+        $user = $this->db->getUserByEmail($email);
 
-        if ($user && password_verify((string)$form['password'], $user['password_hash'])) {
+        // Vérification du mot de passe brut (avec repli sur la chaîne nettoyée pour compatibilité avec d'anciens comptes)
+        $passwordMatches = false;
+        if ($user && !empty($user['password_hash'])) {
+            $hash = (string)$user['password_hash'];
+            $passwordMatches = password_verify($password, $hash);
+            if (!$passwordMatches) {
+                $cleanedLegacy = (string)(FormTool::arrayClean(['password' => $password], 'content')['password'] ?? '');
+                if ($cleanedLegacy !== '' && $cleanedLegacy !== $password) {
+                    $passwordMatches = password_verify($cleanedLegacy, $hash);
+                }
+            }
+        }
 
-            // Connexion réussie : on réinitialise les compteurs d'erreurs (utilisation de set(null))
+        if ($user && $passwordMatches) {
             $this->sessionManager->set('login_attempts', null);
             $this->sessionManager->set('login_lockout', null);
 
             if ((int)$user['is_active'] !== 1) {
-                $this->jsonResponse(false, 'Ce compte a été désactivé.');
+                $this->jsonResponse(false, 'Ce compte a été désactivé ou est en attente de validation.');
             }
 
             $this->sessionManager->regenerate();
             $this->sessionManager->set('id_account', (int)$user['id_account']);
             $this->sessionManager->set('email', $user['email']);
 
-            $redirectUrl = '/' . $this->currentLang['iso_lang'] . '/magixaccount/profile';
+            $postRedirect = $this->sanitizeReturnUrl((string)($_POST['redirect'] ?? ''));
+            $sessRedirect = $this->sanitizeReturnUrl((string)$this->sessionManager->get('login_redirect'));
+            $this->sessionManager->set('login_redirect', null);
+
+            $redirectUrl = $postRedirect !== ''
+                ? $postRedirect
+                : ($sessRedirect !== '' ? $sessRedirect : '/' . $this->currentLang['iso_lang'] . '/magixaccount/profile');
+
             $this->jsonResponse(true, 'Connexion réussie', [
                 'redirect' => $redirectUrl,
                 'url'      => $redirectUrl
             ]);
         } else {
-            // Échec de la connexion : on incrémente le compteur
             $attempts++;
             $this->sessionManager->set('login_attempts', $attempts);
 
             if ($attempts >= $maxAttempts) {
                 $this->sessionManager->set('login_lockout', time() + $lockoutTime);
-                $this->jsonResponse(false, "Trop de tentatives. Votre accès est bloqué pour 5 minutes.");
+                $this->jsonResponse(false, 'Trop de tentatives. Votre accès est bloqué pour 5 minutes.');
             }
 
             $remaining = $maxAttempts - $attempts;
@@ -202,14 +261,23 @@ class FrontendController extends BaseController
             $this->jsonResponse(true, 'Inscription réussie. Vous pouvez vous connecter.', ['type' => 'success']);
         }
 
-        $form = FormTool::arrayClean($_POST['account'] ?? [], 'content');
+        $rawAccount = is_array($_POST['account'] ?? null) ? $_POST['account'] : [];
+        $form       = FormTool::arrayClean($rawAccount, 'content');
+        $email      = strtolower(trim((string)($form['email'] ?? '')));
+        $firstname  = trim((string)($form['firstname'] ?? ''));
+        $lastname   = trim((string)($form['lastname'] ?? ''));
+        $password   = (string)($rawAccount['password'] ?? '');
 
-        if (empty($form['email']) || empty($form['password']) || empty($form['firstname'])) {
+        if ($email === '' || $password === '' || $firstname === '') {
             $this->jsonResponse(false, 'Veuillez remplir les champs obligatoires.');
         }
 
-        if (!StringTool::isMail((string)$form['email'])) {
+        if (!StringTool::isMail($email)) {
             $this->jsonResponse(false, 'Adresse e-mail invalide.');
+        }
+
+        if (mb_strlen($password) < self::MIN_PASSWORD_LENGTH) {
+            $this->jsonResponse(false, 'Le mot de passe doit contenir au moins ' . self::MIN_PASSWORD_LENGTH . ' caractères.');
         }
 
         // 2. LE BOUCLIER GOOGLE RECAPTCHA v3
@@ -224,25 +292,23 @@ class FrontendController extends BaseController
         }
 
         // 3. VÉRIFICATION DE L'EXISTENCE DU COMPTE
-        if (!empty($this->db->getUserByEmail((string)$form['email']))) {
+        if (!empty($this->db->getUserByEmail($email))) {
             $this->jsonResponse(false, 'Cet e-mail est déjà utilisé.');
         }
 
         // 4. LECTURE DE LA CONFIGURATION POUR LE STATUT ACTIF
-        $config = $this->db->getSocialConfig(); // Cette méthode retourne tout (mc_magixaccount_config), pas que le social !
+        $config = $this->db->getSocialConfig();
         $isManualValidation = (isset($config['manual_validation']) && (int)$config['manual_validation'] === 1);
 
         $data = [
-            'email'         => $form['email'],
-            'password_hash' => password_hash($form['password'], PASSWORD_DEFAULT),
-            'firstname'     => $form['firstname'],
-            'lastname'      => $form['lastname'] ?? '',
-            // Si la validation manuelle est activée, on crée inactif (0). Sinon actif (1).
+            'email'         => $email,
+            'password_hash' => password_hash($password, PASSWORD_DEFAULT),
+            'firstname'     => $firstname,
+            'lastname'      => $lastname,
             'is_active'     => $isManualValidation ? 0 : 1
         ];
 
         if ($this->db->createAccount($data)) {
-            // On adapte le message de retour en fonction du type de validation
             if ($isManualValidation) {
                 $this->jsonResponse(true, 'Inscription enregistrée. Votre compte est en attente de validation par un administrateur.', ['type' => 'success']);
             } else {
@@ -258,17 +324,25 @@ class FrontendController extends BaseController
         if (ob_get_length()) ob_clean();
 
         $idAccount = (int)$this->sessionManager->get('id_account');
-        if (!$idAccount) {
+        if ($idAccount <= 0) {
             $this->jsonResponse(false, 'Session expirée.');
         }
 
-        // 1. Récupération et nettoyage
-        $accountForm = FormTool::arrayClean($_POST['account'] ?? [], 'content');
+        // 1. Récupération et nettoyage (mots de passe conservés bruts)
+        $rawAccount  = is_array($_POST['account'] ?? null) ? $_POST['account'] : [];
+        $accountForm = FormTool::arrayClean($rawAccount, 'content');
         $profileForm = FormTool::arrayClean($_POST['profile'] ?? [], 'content');
 
-        // 2. Validation du nouvel e-mail
-        $newEmail = (string)($accountForm['email'] ?? '');
-        if (empty($newEmail) || !StringTool::isMail($newEmail)) {
+        // 2. Validation du nouvel e-mail et du prénom
+        $newEmail  = strtolower(trim((string)($accountForm['email'] ?? '')));
+        $firstname = trim((string)($accountForm['firstname'] ?? ''));
+        $lastname  = trim((string)($accountForm['lastname'] ?? ''));
+
+        if ($firstname === '') {
+            $this->jsonResponse(false, 'Le prénom est obligatoire.');
+        }
+
+        if ($newEmail === '' || !StringTool::isMail($newEmail)) {
             $this->jsonResponse(false, 'Adresse e-mail invalide.');
         }
 
@@ -276,49 +350,53 @@ class FrontendController extends BaseController
             $this->jsonResponse(false, 'Cette adresse e-mail est déjà utilisée par un autre compte.');
         }
 
-        // 3. Validation et traitement du mot de passe (si l'utilisateur veut le changer)
+        // 3. Validation et traitement du mot de passe (si renseigné)
         $newPasswordHash = null;
-        if (!empty($accountForm['new_password'])) {
-            if (empty($accountForm['old_password'])) {
-                $this->jsonResponse(false, 'Veuillez saisir votre mot de passe actuel pour en définir un nouveau.');
+        $oldPassword     = (string)($rawAccount['old_password'] ?? '');
+        $newPassword     = (string)($rawAccount['new_password'] ?? '');
+        $confirmPassword = (string)($rawAccount['confirm_password'] ?? '');
+
+        if ($newPassword !== '') {
+            if (mb_strlen($newPassword) < self::MIN_PASSWORD_LENGTH) {
+                $this->jsonResponse(false, 'Le nouveau mot de passe doit contenir au moins ' . self::MIN_PASSWORD_LENGTH . ' caractères.');
             }
-            if ($accountForm['new_password'] !== ($accountForm['confirm_password'] ?? '')) {
+            if ($newPassword !== $confirmPassword) {
                 $this->jsonResponse(false, 'Les nouveaux mots de passe ne correspondent pas.');
             }
 
-            // Vérification de sécurité avec l'ancien mot de passe
             $currentHash = $this->db->getPasswordHashById($idAccount);
-            if (!password_verify((string)$accountForm['old_password'], $currentHash)) {
-                $this->jsonResponse(false, 'Votre mot de passe actuel est incorrect.');
+            if ($currentHash !== '') {
+                if ($oldPassword === '') {
+                    $this->jsonResponse(false, 'Veuillez saisir votre mot de passe actuel pour en définir un nouveau.');
+                }
+                if (!password_verify($oldPassword, $currentHash)) {
+                    $this->jsonResponse(false, 'Votre mot de passe actuel est incorrect.');
+                }
             }
 
-            $newPasswordHash = password_hash($accountForm['new_password'], PASSWORD_DEFAULT);
+            $newPasswordHash = password_hash($newPassword, PASSWORD_DEFAULT);
         }
 
         // 4. Préparation des données
         $accountData = [
             'email'     => $newEmail,
-            'firstname' => $accountForm['firstname'] ?? '',
-            'lastname'  => $accountForm['lastname'] ?? ''
+            'firstname' => $firstname,
+            'lastname'  => $lastname
         ];
 
         $profileData = [
-            'company' => $profileForm['company'] ?? null,
-            'phone'   => $profileForm['phone'] ?? null
+            'company' => isset($profileForm['company']) && trim((string)$profileForm['company']) !== '' ? trim((string)$profileForm['company']) : null,
+            'phone'   => isset($profileForm['phone']) && trim((string)$profileForm['phone']) !== '' ? trim((string)$profileForm['phone']) : null
         ];
 
         // 5. Mise à jour de la base de données
         if ($this->db->updateProfile($idAccount, $accountData, $profileData, $newPasswordHash)) {
-
-            // Synchronisation de la session
             $this->sessionManager->set('email', $newEmail);
 
             if ($newPasswordHash !== null) {
-                // Régénération de l'ID de session pour prévenir le vol de session après un changement critique
                 $this->sessionManager->regenerate();
             }
 
-            // L'instruction reload=true demande au Javascript de recharger la page proprement
             $this->jsonResponse(true, 'Profil mis à jour avec succès.', ['type' => 'update', 'reload' => true]);
         } else {
             $this->jsonResponse(false, 'Erreur lors de la mise à jour.');
@@ -328,7 +406,6 @@ class FrontendController extends BaseController
     private function logout(): void
     {
         $this->sessionManager->destroy();
-        // CORRECTION : Ajout de la langue dans l'URL de redirection
         $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login');
     }
 
@@ -337,6 +414,7 @@ class FrontendController extends BaseController
      */
     private function forgot(): void
     {
+        $this->view->caching = 0;
         $this->view->display('forgot.tpl');
     }
 
@@ -347,51 +425,144 @@ class FrontendController extends BaseController
     {
         if (ob_get_length()) ob_clean();
 
-        $form = FormTool::arrayClean($_POST['account'] ?? [], 'content');
+        // 1. Honeypot anti-bot
+        if (!empty($_POST['website_url'])) {
+            $this->jsonResponse(true, 'Si votre adresse e-mail existe, un lien de réinitialisation vous a été envoyé.', ['type' => 'success']);
+        }
 
-        if (empty($form['email']) || !StringTool::isMail((string)$form['email'])) {
+        // 2. Rate limiting (max 3 demandes par fenêtre de 10 minutes en session)
+        $windowStart = (int)$this->sessionManager->get('forgot_window_start');
+        $forgotCount = (int)$this->sessionManager->get('forgot_attempts');
+        $now         = time();
+
+        if ($windowStart === 0 || ($now - $windowStart) > 600) {
+            $windowStart = $now;
+            $forgotCount = 0;
+        }
+
+        if ($forgotCount >= 3) {
+            $this->jsonResponse(false, 'Trop de demandes effectuées. Veuillez patienter quelques minutes avant de réessayer.');
+        }
+
+        $form  = FormTool::arrayClean($_POST['account'] ?? [], 'content');
+        $email = strtolower(trim((string)($form['email'] ?? '')));
+
+        if ($email === '' || !StringTool::isMail($email)) {
             $this->jsonResponse(false, 'Adresse e-mail invalide.');
         }
 
-        $user = $this->db->getUserByEmail((string)$form['email']);
+        $this->sessionManager->set('forgot_window_start', $windowStart);
+        $this->sessionManager->set('forgot_attempts', $forgotCount + 1);
 
-        if (!empty($user)) {
-            // 1. Génération d'un token sécurisé
-            $token = bin2hex(random_bytes(32)); // Jeton de 64 caractères
-            $expiresAt = date('Y-m-d H:i:s', strtotime('+1 hour')); // Valide 1 heure
+        $user = $this->db->getUserByEmail($email);
 
-            // 2. Enregistrement en base de données
-            $this->db->saveResetToken((int)$user['id_account'], $token, $expiresAt);
+        if (!empty($user) && (int)($user['is_active'] ?? 0) === 1) {
+            $token     = bin2hex(random_bytes(32));
+            $expiresAt = date('Y-m-d H:i:s', strtotime('+1 hour'));
 
-            // 3. Préparation et envoi de l'e-mail
-            // CORRECTION DE SÉCURITÉ : On utilise le domaine sécurisé en base pour prévenir l'ATO
-            $secureBaseUrl = $this->db->getSecureBaseUrl();
-            $resetLink = $secureBaseUrl . $this->currentLang['iso_lang'] . '/magixaccount/reset?token=' . $token;
+            if (!$this->db->saveResetToken((int)$user['id_account'], $token, $expiresAt)) {
+                $this->logger->log('Oubli MDP : échec d\'enregistrement du token en BDD pour id_account=' . (int)$user['id_account'], 'error');
+            } else {
+                $secureBaseUrl = $this->db->getSecureBaseUrl();
+                $iso           = strtolower((string)($this->currentLang['iso_lang'] ?? 'fr'));
+                $resetLink     = $secureBaseUrl . $iso . '/magixaccount/reset?token=' . $token;
 
-            $isSmtp = isset($this->siteSettings['smtp_enabled']['value']) && $this->siteSettings['smtp_enabled']['value'] == '1';
-            $mailer = new MailTool($isSmtp ? 'smtp' : 'mail', [
-                'setHost'       => $this->siteSettings['set_host']['value'] ?? '',
-                'setPort'       => (int)($this->siteSettings['set_port']['value'] ?? 25),
-                'setEncryption' => $this->siteSettings['set_encryption']['value'] ?? '',
-                'setUsername'   => $this->siteSettings['set_username']['value'] ?? '',
-                'setPassword'   => $this->siteSettings['set_password']['value'] ?? '',
-            ]);
+                $isSmtp = isset($this->siteSettings['smtp_enabled']['value'])
+                    && (string)$this->siteSettings['smtp_enabled']['value'] === '1';
 
-            $senderEmail = $this->siteSettings['mail_sender']['value'] ?? 'noreply@votresite.com';
+                $encryption = strtolower(trim((string)($this->siteSettings['set_encryption']['value'] ?? '')));
+                if (in_array($encryption, ['none', 'null', '0', 'false'], true)) {
+                    $encryption = '';
+                }
 
-            try {
-                $mailer->sendTemplate(
-                    'front',
-                    'emails/reset_password.tpl',
-                    ['user' => $user, 'reset_link' => $resetLink],
-                    'Réinitialisation de votre mot de passe',
-                    'Service Web <' . $senderEmail . '>',
-                    [$user['email'] => $user['firstname']],
-                    [],
-                    $senderEmail
-                );
-            } catch (\Throwable $e) {
-                $this->logger->log("Erreur SMTP Oubli MDP : " . $e->getMessage(), "error");
+                $encryptedPassword = (string)($this->siteSettings['set_password']['value'] ?? '');
+                $smtpPassword      = $encryptedPassword !== '' ? (string)CryptTool::decrypt($encryptedPassword) : '';
+
+                $mailer = new MailTool($isSmtp ? 'smtp' : 'mail', [
+                    'setHost'       => trim((string)($this->siteSettings['set_host']['value'] ?? '')),
+                    'setPort'       => (int)($this->siteSettings['set_port']['value'] ?? 25),
+                    'setEncryption' => $encryption,
+                    'setUsername'   => trim((string)($this->siteSettings['set_username']['value'] ?? '')),
+                    'setPassword'   => $smtpPassword,
+                ]);
+
+                $senderEmail = trim((string)($this->siteSettings['mail_sender']['value'] ?? ''));
+                if ($senderEmail === '' || !StringTool::isMail($senderEmail)) {
+                    $senderEmail = trim((string)($this->siteSettings['set_username']['value'] ?? ''));
+                }
+
+                $tplFile = ROOT_DIR . 'plugins' . DS . 'Magixaccount' . DS . 'views' . DS . 'front' . DS . 'emails' . DS . 'reset_password.tpl';
+
+                if ($senderEmail === '' || !StringTool::isMail($senderEmail)) {
+                    $this->logger->log('Oubli MDP : mail_sender et set_username absents ou invalides.', 'error');
+                } elseif (!file_exists($tplFile)) {
+                    $this->logger->log("Oubli MDP : template introuvable ({$tplFile}).", 'error');
+                } else {
+                    $emailContext = [
+                        'companyData' => [],
+                        'logos'       => ['header' => null, 'footer' => null]
+                    ];
+                    if (class_exists(GlobalDataDb::class)) {
+                        $globalDb = new GlobalDataDb();
+                        $emailContext = $globalDb->getEmailContextData();
+                    }
+
+                    $siteUrl     = rtrim($secureBaseUrl, '/');
+                    $skinFolder  = (string)($this->siteSettings['theme']['value'] ?? 'default');
+                    $companyName = trim((string)($this->siteSettings['company_name']['value'] ?? 'Service Web'));
+
+                    // Protection RFC 2822 du nom affiché pour Symfony Mailer
+                    $safeCompanyName = str_replace(['"', "\r", "\n"], '', $companyName);
+                    $fromHeader = $safeCompanyName !== ''
+                        ? '"' . $safeCompanyName . '" <' . $senderEmail . '>'
+                        : $senderEmail;
+
+                    $recipientName = trim((string)($user['firstname'] ?? '') . ' ' . (string)($user['lastname'] ?? ''));
+                    if ($recipientName === '') {
+                        $recipientName = (string)$user['email'];
+                    }
+
+                    $emailData = [
+                        'user'        => $user,
+                        'reset_link'  => $resetLink,
+                        'site_url'    => $siteUrl,
+                        'skin_url'    => $siteUrl . '/skin/' . $skinFolder,
+                        'base_url'    => $secureBaseUrl,
+                        'companyData' => $emailContext['companyData'] ?? [],
+                        'logo'        => $emailContext['logos']['header'] ?? null,
+                        'logoFooter'  => $emailContext['logos']['footer'] ?? null,
+                    ];
+
+                    try {
+                        $sent = $mailer->sendTemplate(
+                            'front',
+                            'emails/reset_password.tpl',
+                            $emailData,
+                            'Réinitialisation de votre mot de passe',
+                            $fromHeader,
+                            [(string)$user['email'] => $recipientName],
+                            [],
+                            $senderEmail
+                        );
+
+                        if ($sent === false) {
+                            $this->logger->log(
+                                sprintf(
+                                    'Oubli MDP : MailTool::sendTemplate() a retourné false (mode=%s, host=%s, port=%d, enc=%s, from=%s, to=%s)',
+                                    $isSmtp ? 'smtp' : 'mail',
+                                    (string)($this->siteSettings['set_host']['value'] ?? ''),
+                                    (int)($this->siteSettings['set_port']['value'] ?? 25),
+                                    $encryption !== '' ? $encryption : 'none',
+                                    $senderEmail,
+                                    (string)$user['email']
+                                ),
+                                'error'
+                            );
+                        }
+                    } catch (\Throwable $e) {
+                        $this->logger->log('Erreur SMTP Oubli MDP : ' . $e->getMessage(), 'error');
+                    }
+                }
             }
         }
 
@@ -404,14 +575,14 @@ class FrontendController extends BaseController
      */
     private function reset(): void
     {
-        $token = $_GET['token'] ?? '';
+        $token     = trim((string)($_GET['token'] ?? ''));
         $idAccount = $this->db->verifyResetToken($token);
 
         if (!$idAccount) {
-            // Token invalide ou expiré
             $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=token_invalid');
         }
 
+        $this->view->caching = 0;
         $this->view->assign('reset_token', $token);
         $this->view->display('reset.tpl');
     }
@@ -423,14 +594,20 @@ class FrontendController extends BaseController
     {
         if (ob_get_length()) ob_clean();
 
-        $token = $_POST['token'] ?? '';
-        $form = FormTool::arrayClean($_POST['account'] ?? [], 'content');
+        $token      = trim((string)($_POST['token'] ?? ''));
+        $rawAccount = is_array($_POST['account'] ?? null) ? $_POST['account'] : [];
+        $password   = (string)($rawAccount['password'] ?? '');
+        $confirm    = (string)($rawAccount['password_confirm'] ?? '');
 
-        if (empty($form['password']) || empty($form['password_confirm'])) {
+        if ($password === '' || $confirm === '') {
             $this->jsonResponse(false, 'Veuillez remplir tous les champs.');
         }
 
-        if ($form['password'] !== $form['password_confirm']) {
+        if (mb_strlen($password) < self::MIN_PASSWORD_LENGTH) {
+            $this->jsonResponse(false, 'Le mot de passe doit contenir au moins ' . self::MIN_PASSWORD_LENGTH . ' caractères.');
+        }
+
+        if ($password !== $confirm) {
             $this->jsonResponse(false, 'Les mots de passe ne correspondent pas.');
         }
 
@@ -440,7 +617,7 @@ class FrontendController extends BaseController
             $this->jsonResponse(false, 'Le lien de réinitialisation est invalide ou a expiré.');
         }
 
-        $newHash = password_hash($form['password'], PASSWORD_DEFAULT);
+        $newHash = password_hash($password, PASSWORD_DEFAULT);
 
         if ($this->db->updatePassword($idAccount, $newHash)) {
             $redirectUrl = '/' . $this->currentLang['iso_lang'] . '/magixaccount/login';
@@ -454,13 +631,33 @@ class FrontendController extends BaseController
     }
 
     /**
+     * Résout le chemin Composer autoload d'Hybridauth
+     */
+    private function loadHybridauthAutoload(): void
+    {
+        $candidates = [
+            ROOT_DIR . 'plugins' . DS . 'Magixaccount' . DS . 'vendor' . DS . 'autoload.php',
+            ROOT_DIR . 'plugins' . DS . 'Magixaccount' . DS . 'vendors' . DS . 'vendor' . DS . 'autoload.php',
+        ];
+
+        foreach ($candidates as $path) {
+            if (file_exists($path)) {
+                require_once $path;
+                return;
+            }
+        }
+
+        throw new \Exception("Librairie Hybridauth manquante. Avez-vous lancé 'composer require hybridauth/hybridauth' ?");
+    }
+
+    /**
      * Initialise la configuration Hybridauth
      */
     private function getHybridauthConfig(): array
     {
         $dbConfig = $this->db->getSocialConfig();
-        $baseUrl = rtrim((string)$this->view->getTemplateVars('site_url'), '/');
-        $iso = $this->currentLang['iso_lang'] ?? 'fr';
+        $baseUrl  = rtrim((string)$this->view->getTemplateVars('site_url'), '/');
+        $iso      = $this->currentLang['iso_lang'] ?? 'fr';
 
         return [
             'callback' => $baseUrl . '/' . $iso . '/magixaccount/social_callback',
@@ -488,31 +685,24 @@ class FrontendController extends BaseController
      */
     private function social_login(): void
     {
-        $provider = $_GET['provider'] ?? '';
+        $provider = (string)($_GET['provider'] ?? '');
 
-        if (empty($provider)) {
+        if (!in_array($provider, self::ALLOWED_SOCIAL_PROVIDERS, true)) {
             $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login');
         }
 
         try {
-            // Autoload Composer requis (le chemin dépend de votre structure exacte)
-            $autoloadPath = ROOT_DIR . 'plugins/Magixaccount/vendor/autoload.php';
-            if (!file_exists($autoloadPath)) {
-                throw new \Exception("Librairie Hybridauth manquante. Avez-vous lancé 'composer require hybridauth/hybridauth' ?");
-            }
-            require_once $autoloadPath;
+            $this->loadHybridauthAutoload();
+            $this->sessionManager->set('social_provider', $provider);
 
-            $config = $this->getHybridauthConfig();
+            $config     = $this->getHybridauthConfig();
             $hybridauth = new \Hybridauth\Hybridauth($config);
 
-            // Cette ligne redirige automatiquement vers Google/LinkedIn
-            $adapter = $hybridauth->authenticate($provider);
+            $hybridauth->authenticate($provider);
 
-            // On ne devrait jamais arriver ici si la redirection réussit
-            $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/social_callback?provider=' . $provider);
-
-        } catch (\Exception $e) {
-            $this->logger->log("Erreur Social Login Init: " . $e->getMessage(), "error");
+            $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/social_callback?provider=' . rawurlencode($provider));
+        } catch (\Throwable $e) {
+            $this->logger->log('Erreur Social Login Init: ' . $e->getMessage(), 'error');
             $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=social_init');
         }
     }
@@ -523,67 +713,59 @@ class FrontendController extends BaseController
     private function social_callback(): void
     {
         $provider = (string)($_GET['provider'] ?? '');
+        if ($provider === '') {
+            $provider = (string)$this->sessionManager->get('social_provider');
+        }
+        $this->sessionManager->set('social_provider', null);
 
-        if (empty($provider)) {
+        if (!in_array($provider, self::ALLOWED_SOCIAL_PROVIDERS, true)) {
             $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login');
         }
 
         try {
-            require_once ROOT_DIR . 'plugins/Magixaccount/vendors/vendor/autoload.php';
+            $this->loadHybridauthAutoload();
 
-            $config = $this->getHybridauthConfig();
-            $hybridauth = new \Hybridauth\Hybridauth($config);
-
-            // On récupère la connexion établie
-            // On récupère la connexion établie
-            $adapter = $hybridauth->authenticate($provider);
+            $config      = $this->getHybridauthConfig();
+            $hybridauth  = new \Hybridauth\Hybridauth($config);
+            $adapter     = $hybridauth->authenticate($provider);
             $userProfile = $adapter->getUserProfile();
 
-            // Déconnexion d'Hybridauth (on gère la session nous-mêmes avec Magix)
             $adapter->disconnect();
 
-            // Force le type en string
-            $providerUid = (string)($userProfile->identifier ?? '');
-            $email = (string)($userProfile->email ?? '');
-            $firstName = (string)($userProfile->firstName ?? '');
-            $lastName = (string)($userProfile->lastName ?? '');
-
-            // CORRECTION DE SÉCURITÉ (A2) : Vérification stricte de l'e-mail
+            $providerUid   = (string)($userProfile->identifier ?? '');
+            $email         = strtolower(trim((string)($userProfile->email ?? '')));
+            $firstName     = trim((string)($userProfile->firstName ?? ''));
+            $lastName      = trim((string)($userProfile->lastName ?? ''));
             $emailVerified = $userProfile->emailVerified ?? false;
 
-            if (empty($email)) {
+            if ($email === '') {
                 throw new \Exception("L'e-mail est requis mais non fourni par le réseau social.");
             }
 
-            // On vérifie que le fournisseur garantit la propriété de l'e-mail
             if ($emailVerified !== true && $emailVerified !== 'true' && $emailVerified !== 1) {
-                // Certains fournisseurs renvoient parfois des strings ou des entiers
-                $this->logger->log("Tentative de connexion sociale bloquée : L'adresse e-mail ({$email}) n'est pas vérifiée chez le fournisseur ({$provider}).", "security");
+                $this->logger->log("Tentative de connexion sociale bloquée : L'adresse e-mail ({$email}) n'est pas vérifiée chez le fournisseur ({$provider}).", 'security');
                 $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=email_not_verified');
             }
 
-            if (empty($providerUid)) {
+            if ($providerUid === '') {
                 throw new \Exception("L'identifiant unique du réseau social est introuvable.");
             }
 
             // 1. L'utilisateur a-t-il déjà connecté ce réseau social ?
             $user = $this->db->getUserBySocialProvider($provider, $providerUid);
+            $isManualValidation = false;
 
             if (!$user) {
                 // 2. L'email existe-t-il déjà pour un compte classique ?
                 $user = $this->db->getUserByEmail($email);
 
                 if ($user) {
-                    // Le compte classique existe, on lie simplement le réseau social
                     $this->db->linkSocialAccount((int)$user['id_account'], $provider, $providerUid);
                 } else {
-                    // 3. Nouveau visiteur absolu -> Création d'un compte à la volée !
-
-                    // LECTURE DE LA CONFIGURATION POUR LE STATUT ACTIF
-                    $dbConfig = $this->db->getSocialConfig();
+                    // 3. Nouveau visiteur -> Création d'un compte à la volée
+                    $dbConfig           = $this->db->getSocialConfig();
                     $isManualValidation = (isset($dbConfig['manual_validation']) && (int)$dbConfig['manual_validation'] === 1);
 
-                    // Mot de passe vide puisqu'il se connectera toujours via le réseau social
                     $newAccountData = [
                         'email'         => $email,
                         'password_hash' => null,
@@ -593,19 +775,17 @@ class FrontendController extends BaseController
                     ];
 
                     if ($this->db->createAccount($newAccountData)) {
-                        // On relit la base pour avoir l'ID fraîchement créé
                         $user = $this->db->getUserByEmail($email);
                         $this->db->linkSocialAccount((int)$user['id_account'], $provider, $providerUid);
                     } else {
-                        throw new \Exception("Impossible de créer le compte Magix.");
+                        throw new \Exception('Impossible de créer le compte Magix.');
                     }
                 }
             }
 
-            // 4. On connecte le client via le système Magix
+            // 4. Connexion du client via le système Magix
             if ((int)$user['is_active'] === 0) {
-                // Blocage si le compte n'est pas actif, avec distinction du motif
-                $errorType = (isset($isManualValidation) && $isManualValidation) ? 'account_pending' : 'account_disabled';
+                $errorType = $isManualValidation ? 'account_pending' : 'account_disabled';
                 $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=' . $errorType);
             }
 
@@ -613,10 +793,16 @@ class FrontendController extends BaseController
             $this->sessionManager->set('id_account', (int)$user['id_account']);
             $this->sessionManager->set('email', $user['email']);
 
-            $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/profile');
+            $sessRedirect = $this->sanitizeReturnUrl((string)$this->sessionManager->get('login_redirect'));
+            $this->sessionManager->set('login_redirect', null);
 
-        } catch (\Exception $e) {
-            $this->logger->log("Erreur Social Callback ($provider): " . $e->getMessage(), "error");
+            $target = $sessRedirect !== ''
+                ? $sessRedirect
+                : '/' . $this->currentLang['iso_lang'] . '/magixaccount/profile';
+
+            $this->redirect($target);
+        } catch (\Throwable $e) {
+            $this->logger->log("Erreur Social Callback ({$provider}): " . $e->getMessage(), 'error');
             $this->redirect('/' . $this->currentLang['iso_lang'] . '/magixaccount/login?error=social_failed');
         }
     }

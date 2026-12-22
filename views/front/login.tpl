@@ -23,6 +23,14 @@
         <div class="row justify-content-center">
             <div class="col-12 col-md-8 col-lg-6">
                 <div class="bg-body p-4 p-md-5 rounded shadow-sm border">
+                    {if !empty($login_expired)}
+                        <div class="alert alert-warning d-flex align-items-center mb-4" role="alert">
+                            <i class="bi bi-clock-history fs-5 me-2"></i>
+                            <div>
+                                <strong>Session expirée.</strong> Veuillez vous reconnecter pour accéder à vos fichiers téléchargeables.
+                            </div>
+                        </div>
+                    {/if}
                     <form id="login-form" class="validate_form" method="post" action="{$base_url}{$current_lang.iso_lang}/magixaccount/login">
 
                         {* --- INTERCEPTION DES ERREURS DE REDIRECTION (GET) --- *}
@@ -118,6 +126,10 @@
                         <div class="text-center mt-4">
                             <p class="mb-0 text-muted">Pas encore de compte ? <a href="{$base_url}{$current_lang.iso_lang}/magixaccount/register" class="text-decoration-none fw-bold">S'inscrire</a></p>
                         </div>
+                        {if !empty($login_redirect)}
+                            <input type="hidden" name="redirect" value="{$login_redirect|escape}">
+                        {/if}
+
                     </form>
                 </div>
             </div>

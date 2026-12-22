@@ -30,6 +30,10 @@
                             <label for="email" class="form-label fw-bold">Adresse e-mail <span class="text-danger">*</span></label>
                             <input id="email" type="email" name="account[email]" placeholder="votre@email.com" class="form-control" required/>
                         </div>
+                        <div style="display:none; visibility:hidden; position:absolute; left:-9999px;">
+                            <label for="website_url">Laissez ce champ vide</label>
+                            <input type="text" id="website_url" name="website_url" value="" autocomplete="off" tabindex="-1">
+                        </div>
 
                         <div class="mc-message"></div>
 

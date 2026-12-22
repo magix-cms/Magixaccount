@@ -14,7 +14,7 @@
     <header class="page-header mb-4 mt-3">
         <div class="row">
             <div class="col-12">
-                <h1 class="display-5 fw-bold text-primary">Bonjour, {$user.firstname|default:'Membre'}</h1>
+                <h1 class="display-5 fw-bold text-primary">Bonjour, {$user.firstname|default:'Membre'|escape}</h1>
                 <p class="lead text-muted">Bienvenue dans votre espace personnel.</p>
             </div>
         </div>
@@ -52,20 +52,20 @@
                             <div class="col-12 col-md-6">
                                 <div class="form-group mb-3">
                                     <label for="firstname" class="form-label fw-bold">Prénom <span class="text-danger">*</span></label>
-                                    <input id="firstname" type="text" name="account[firstname]" class="form-control" value="{$user.firstname|default:''}" required/>
+                                    <input id="firstname" type="text" name="account[firstname]" class="form-control" value="{$user.firstname|default:''|escape}" required/>
                                 </div>
                             </div>
                             <div class="col-12 col-md-6">
                                 <div class="form-group mb-3">
                                     <label for="lastname" class="form-label fw-bold">Nom</label>
-                                    <input id="lastname" type="text" name="account[lastname]" class="form-control" value="{$user.lastname|default:''}"/>
+                                    <input id="lastname" type="text" name="account[lastname]" class="form-control" value="{$user.lastname|default:''|escape}"/>
                                 </div>
                             </div>
                         </div>
 
                         <div class="form-group mb-4">
                             <label for="email" class="form-label fw-bold">Adresse e-mail <span class="text-danger">*</span></label>
-                            <input id="email" type="email" name="account[email]" class="form-control" value="{$user.email|default:''}" required/>
+                            <input id="email" type="email" name="account[email]" class="form-control" value="{$user.email|default:''|escape}" required/>
                             <div class="form-text">Cette adresse est utilisée pour votre connexion et nos communications.</div>
                         </div>
 
@@ -100,13 +100,13 @@
                             <div class="col-12 col-md-6">
                                 <div class="form-group mb-3">
                                     <label for="company" class="form-label fw-bold">Société</label>
-                                    <input id="company" type="text" name="profile[company]" class="form-control" value="{$user.company|default:''}"/>
+                                    <input id="company" type="text" name="profile[company]" class="form-control" value="{$user.company|default:''|escape}"/>
                                 </div>
                             </div>
                             <div class="col-12 col-md-6">
                                 <div class="form-group mb-3">
                                     <label for="phone" class="form-label fw-bold">Téléphone</label>
-                                    <input id="phone" type="text" name="profile[phone]" class="form-control" value="{$user.phone|default:''}"/>
+                                    <input id="phone" type="text" name="profile[phone]" class="form-control" value="{$user.phone|default:''|escape}"/>
                                 </div>
                             </div>
                         </div>

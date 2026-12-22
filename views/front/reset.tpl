@@ -26,7 +26,7 @@
                     <form id="reset-form" class="validate_form" method="post" action="{$base_url}{$current_lang.iso_lang}/magixaccount/reset">
 
                         {* Token caché généré par le contrôleur *}
-                        <input type="hidden" name="token" value="{$reset_token|default:''}">
+                        <input type="hidden" name="token" value="{$reset_token|default:''|escape}">
 
                         <div class="form-group mb-3">
                             <label for="password" class="form-label fw-bold">Nouveau mot de passe <span class="text-danger">*</span></label>

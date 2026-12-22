@@ -21,7 +21,7 @@ class MagixaccountFrontDb extends BaseDb
         $qb = new QueryBuilder();
         $qb->select('*')
             ->from('mc_account')
-            ->where('email = :email', ['email' => $email])
+            ->where('email = :email', ['email' => strtolower(trim($email))])
             ->limit(1);
 
         return $this->executeRow($qb) ?: [];
@@ -33,10 +33,8 @@ class MagixaccountFrontDb extends BaseDb
     public function getUserById(int $idAccount): array
     {
         $qb = new QueryBuilder();
-        // On récupère les infos du compte + celles du profil (company, phone)
         $qb->select('a.id_account, a.email, a.firstname, a.lastname, a.is_active, a.created_at, p.company, p.phone')
-            ->from('mc_account AS a')
-            // CORRECTION ICI : Séparation en 3 arguments (table, alias, condition)
+            ->from('mc_account', 'a')
             ->leftJoin('mc_account_profile', 'p', 'a.id_account = p.id_account')
             ->where('a.id_account = :id', ['id' => $idAccount])
             ->limit(1);
@@ -52,7 +50,10 @@ class MagixaccountFrontDb extends BaseDb
         $qb = new QueryBuilder();
         $qb->select('id_account')
             ->from('mc_account')
-            ->where('email = :email AND id_account != :id', ['email' => $email, 'id' => $idAccount])
+            ->where('email = :email AND id_account != :id', [
+                'email' => strtolower(trim($email)),
+                'id'    => $idAccount
+            ])
             ->limit(1);
 
         return (bool)$this->executeRow($qb);
@@ -66,10 +67,11 @@ class MagixaccountFrontDb extends BaseDb
         $qb = new QueryBuilder();
         $qb->select('password_hash')
             ->from('mc_account')
-            ->where('id_account = :id', ['id' => $idAccount]);
+            ->where('id_account = :id', ['id' => $idAccount])
+            ->limit(1);
 
         $result = $this->executeRow($qb);
-        return $result ? (string)$result['password_hash'] : '';
+        return ($result && !empty($result['password_hash'])) ? (string)$result['password_hash'] : '';
     }
 
     /**
@@ -83,7 +85,6 @@ class MagixaccountFrontDb extends BaseDb
             'lastname'  => $accountData['lastname']
         ];
 
-        // On n'ajoute le mot de passe à la requête que s'il a été renseigné et validé
         if ($newPasswordHash !== null) {
             $updateData['password_hash'] = $newPasswordHash;
         }
@@ -91,12 +92,15 @@ class MagixaccountFrontDb extends BaseDb
         // 1. Mise à jour de la table principale (mc_account)
         $qbAccount = new QueryBuilder();
         $qbAccount->update('mc_account', $updateData)->where('id_account = :id', ['id' => $idAccount]);
-        $accountUpdated = $this->executeUpdate($qbAccount);
+        $accountUpdated = $this->executeUpdate($qbAccount) !== false;
 
         // 2. Gestion de la table secondaire (mc_account_profile)
-        if (!empty($profileData)) {
+        if ($accountUpdated && !empty($profileData)) {
             $qbCheck = new QueryBuilder();
-            $qbCheck->select('id_profile')->from('mc_account_profile')->where('id_account = :id', ['id' => $idAccount]);
+            $qbCheck->select('id_profile')
+                ->from('mc_account_profile')
+                ->where('id_account = :id', ['id' => $idAccount])
+                ->limit(1);
             $profileExists = $this->executeRow($qbCheck);
 
             $qbProfile = new QueryBuilder();
@@ -122,18 +126,14 @@ class MagixaccountFrontDb extends BaseDb
     /**
      * Crée un nouveau compte client
      */
-    /**
-     * Crée un nouveau compte client
-     */
     public function createAccount(array $data): bool
     {
         $qb = new QueryBuilder();
         $qb->insert('mc_account', [
-            'email'         => $data['email'],
+            'email'         => strtolower(trim((string)$data['email'])),
             'password_hash' => $data['password_hash'],
             'firstname'     => $data['firstname'],
             'lastname'      => $data['lastname'],
-            // CORRECTION ICI : On utilise la valeur transmise par le contrôleur (ou 1 par défaut pour ne rien casser)
             'is_active'     => $data['is_active'] ?? 1
         ]);
 
@@ -141,30 +141,14 @@ class MagixaccountFrontDb extends BaseDb
     }
 
     /**
-     * EXTENSIBILITÉ : Méthode générique permettant à d'autres plugins
-     * (comme un panier, un module de facturation ou de formations) de lier leurs données à l'utilisateur.
-     */
-    public function getLinkedData(string $tableName, string $foreignKey, int $idAccount): array
-    {
-        $qb = new QueryBuilder();
-        $qb->select('*')
-            ->from($tableName)
-            ->where($foreignKey . ' = :id', ['id' => $idAccount])
-            ->orderBy('id', 'DESC');
-
-        return $this->executeAll($qb) ?: [];
-    }
-    /**
      * Sauvegarde un token de réinitialisation de mot de passe
      */
     public function saveResetToken(int $idAccount, string $token, string $expiresAt): bool
     {
-        // On nettoie les anciens tokens de cet utilisateur par sécurité
         $qbDelete = new QueryBuilder();
         $qbDelete->delete('mc_account_reset')->where('id_account = :id', ['id' => $idAccount]);
         $this->executeDelete($qbDelete);
 
-        // On insère le nouveau token
         $qbInsert = new QueryBuilder();
         $qbInsert->insert('mc_account_reset', [
             'id_account' => $idAccount,
@@ -177,13 +161,21 @@ class MagixaccountFrontDb extends BaseDb
 
     /**
      * Vérifie si un token est valide et retourne l'ID du compte associé
+     * (compare avec l'horloge PHP pour éviter tout décalage de fuseau horaire MySQL/PHP)
      */
     public function verifyResetToken(string $token): ?int
     {
+        if ($token === '') {
+            return null;
+        }
+
         $qb = new QueryBuilder();
         $qb->select('id_account')
             ->from('mc_account_reset')
-            ->where('token = :token AND expires_at > NOW()', ['token' => $token])
+            ->where('token = :token AND expires_at > :now', [
+                'token' => $token,
+                'now'   => date('Y-m-d H:i:s')
+            ])
             ->limit(1);
 
         $result = $this->executeRow($qb);
@@ -191,7 +183,7 @@ class MagixaccountFrontDb extends BaseDb
     }
 
     /**
-     * Met à jour le mot de passe
+     * Met à jour le mot de passe et consomme le token de réinitialisation
      */
     public function updatePassword(int $idAccount, string $newPasswordHash): bool
     {
@@ -199,8 +191,7 @@ class MagixaccountFrontDb extends BaseDb
         $qb->update('mc_account', ['password_hash' => $newPasswordHash])
             ->where('id_account = :id', ['id' => $idAccount]);
 
-        if ($this->executeUpdate($qb)) {
-            // Si le mot de passe est mis à jour, on supprime le token utilisé
+        if ($this->executeUpdate($qb) !== false) {
             $qbDelete = new QueryBuilder();
             $qbDelete->delete('mc_account_reset')->where('id_account = :id', ['id' => $idAccount]);
             $this->executeDelete($qbDelete);
@@ -210,7 +201,7 @@ class MagixaccountFrontDb extends BaseDb
     }
 
     /**
-     * Récupère la configuration des réseaux sociaux
+     * Récupère la configuration du plugin (réseaux sociaux et validation manuelle)
      */
     public function getSocialConfig(): array
     {
@@ -250,6 +241,7 @@ class MagixaccountFrontDb extends BaseDb
         ]);
         return $this->executeInsert($qb);
     }
+
     /**
      * Récupère le domaine principal sécurisé depuis la base de données.
      * Prévient les failles de Host Header Injection (ATO).
@@ -257,7 +249,6 @@ class MagixaccountFrontDb extends BaseDb
     public function getSecureBaseUrl(): string
     {
         $qb = new QueryBuilder();
-        // On cherche le domaine défini par défaut ou canonique
         $qb->select('url_domain')
             ->from('mc_domain')
             ->where('default_domain = 1 OR canonical_domain = 1')
@@ -267,16 +258,13 @@ class MagixaccountFrontDb extends BaseDb
         $result = $this->executeRow($qb);
 
         if ($result && !empty($result['url_domain'])) {
-            // S'assurer que le domaine possède un protocole (https:// par défaut pour la sécurité)
-            $domain = $result['url_domain'];
+            $domain = (string)$result['url_domain'];
             if (!str_starts_with($domain, 'http')) {
-                // S'il n'y a pas de http(s), on force https://
                 $domain = 'https://' . ltrim($domain, '/');
             }
             return rtrim($domain, '/') . '/';
         }
 
-        // Fallback de sécurité strict s'il y a un problème inattendu avec la BDD
         return 'https://' . ($_SERVER['SERVER_NAME'] ?? 'localhost') . '/';
     }
 }
